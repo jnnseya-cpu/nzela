@@ -16,7 +16,7 @@
 # with `--pull` always picks up security patches. Must be ≥ 22.23.4 (Oct 21
 # 2026 release, fixes CVE-2026-111497 Brotli OOB-write RCE + others). Rebuild
 # with `docker compose build --pull` after any Node security release.
-FROM node:22-slim
+FROM node:25-slim
 WORKDIR /app
 ENV NODE_ENV=production \
     PNPM_HOME=/pnpm PATH=/pnpm:$PATH \
