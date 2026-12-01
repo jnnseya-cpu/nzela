@@ -47,14 +47,14 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       # Build both deploy images (no push) so the Dockerfiles stay green.
       - name: Build backend services image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile
           push: false
           pull: true          # always fetch the latest patched node:22-slim base
       - name: Build static site image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile.web
