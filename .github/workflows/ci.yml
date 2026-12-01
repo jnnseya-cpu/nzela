@@ -44,7 +44,7 @@ jobs:
     needs: test
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       # Build both deploy images (no push) so the Dockerfiles stay green.
       - name: Build backend services image
         uses: docker/build-push-action@v6
