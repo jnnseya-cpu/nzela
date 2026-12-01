@@ -1,0 +1,28 @@
+# Automated dependency + Actions updates — the "auto-fix" side of the pipeline.
+# Dependabot opens PRs that bump vulnerable/outdated deps; CI (security job)
+# gates them, so a fix only merges if the audit + scan + tests stay green.
+version: 2
+updates:
+  - package-ecosystem: "npm" # pnpm lockfile is read by the npm ecosystem
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    groups:
+      dev-dependencies:
+        dependency-type: "development"
+      production-dependencies:
+        dependency-type: "production"
+    labels: ["dependencies", "security"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    labels: ["ci", "security"]
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    labels: ["docker", "security"]

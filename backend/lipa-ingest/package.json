@@ -8,6 +8,7 @@
     "@nzela/analytics": "workspace:*",
     "@nzela/ledger": "workspace:*",
     "@nzela/persistence": "workspace:*",
+    "@nzela/security": "workspace:*",
     "@nzela/stackfood-client": "workspace:*"
   }
 }

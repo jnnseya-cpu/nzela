@@ -6,6 +6,7 @@
   "main": "src/index.ts",
   "dependencies": {
     "@nzela/ledger": "workspace:*",
+    "@nzela/security": "workspace:*",
     "@nzela/stackfood-client": "workspace:*",
     "@nzela/landmark-graph": "workspace:*",
     "@nzela/analytics": "workspace:*",

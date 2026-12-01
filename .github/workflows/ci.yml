@@ -18,9 +18,26 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm verify            # typecheck + 279 tests
+      - run: pnpm verify            # typecheck + full test suite
       - run: pnpm build:blog        # regenerates blog; gate: every post ≥90 SEO & AEO
       - run: pnpm build:site        # assembles frontend/dist (deploy artifact)
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Static security scan (secrets, dangerous patterns, control regressions)
+        run: pnpm security
+      - name: Production dependency audit (fail on any vulnerability)
+        run: pnpm audit --prod --audit-level low
 
   docker:
     runs-on: ubuntu-latest

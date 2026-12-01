@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { MemoryLedger, type LedgerSink } from "@nzela/ledger";
+import { RateLimiter } from "@nzela/security";
 import { AnalyticsSpine, NoopSink, eventIdFor } from "@nzela/analytics";
 import { parseSms } from "./parsers.js";
 import { verifyPayment, MemoryReplayIndex, type ReplayIndex } from "./replay.js";
@@ -36,12 +37,34 @@ export interface LipaIngestConfig {
    * and a spine never throws, so analytics can never break the money path.
    */
   analytics?: AnalyticsSpine;
+  /** Per-IP requests/minute cap (flood protection). Default 600. */
+  rateLimitPerMin?: number;
+}
+
+/** Hard cap on request body size — an unbounded reader is a memory-DoS vector.
+ *  SMS payloads are tiny; 64 KiB is already very generous. */
+export const MAX_BODY_BYTES = 64 * 1024;
+
+export class PayloadTooLarge extends Error {
+  readonly statusCode = 413;
+  constructor() {
+    super("payload too large");
+  }
 }
 
 async function readBody(req: IncomingMessage): Promise<string> {
-  let body = "";
-  for await (const chunk of req) body += chunk;
-  return body;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer);
+    size += buf.length;
+    if (size > MAX_BODY_BYTES) {
+      // Stop buffering (memory stays bounded); the handler drains + replies 413.
+      throw new PayloadTooLarge();
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 function tokenOk(provided: string | string[] | undefined, expected: string) {
@@ -55,11 +78,17 @@ export function createLipaIngest(config: LipaIngestConfig): Server {
   const ledger = config.ledger ?? new MemoryLedger();
   const replay = config.replayIndex ?? new MemoryReplayIndex();
   const analytics = config.analytics ?? new AnalyticsSpine({ sinks: [new NoopSink()] });
+  const limiter = new RateLimiter(config.rateLimitPerMin ?? 600, 60_000);
   let lastSmsAt: Date | undefined;
 
   return createServer(async (req, res) => {
     const json = (code: number, obj: unknown) => {
-      res.writeHead(code, { "Content-Type": "application/json" });
+      res.writeHead(code, {
+        "Content-Type": "application/json",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+      });
       res.end(JSON.stringify(obj));
     };
     try {
@@ -70,6 +99,11 @@ export function createLipaIngest(config: LipaIngestConfig): Server {
             ? Math.round((Date.now() - lastSmsAt.getTime()) / 1000)
             : null,
         });
+      }
+      const ip = req.socket.remoteAddress ?? "unknown";
+      if (!limiter.allow(ip, Date.now())) {
+        res.setHeader?.("Retry-After", "60");
+        return json(429, { error: "rate limited" });
       }
       if (req.method === "POST" && req.url === "/lipa/sms") {
         if (!tokenOk(req.headers["x-lipa-token"], config.ingestToken)) {
@@ -131,7 +165,11 @@ export function createLipaIngest(config: LipaIngestConfig): Server {
       }
       return json(404, { error: "not found" });
     } catch (err) {
-      return json(500, { error: String(err).slice(0, 200) });
+      if (err instanceof PayloadTooLarge) {
+        req.resume();
+        return json(413, { error: "payload too large" });
+      }
+      return json(500, { error: "internal error" });
     }
   });
 }

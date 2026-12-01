@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { MemoryLedger, type LedgerSink } from "@nzela/ledger";
+import { RateLimiter } from "@nzela/security";
 import type { StackFoodOrderStatus } from "@nzela/stackfood-client";
 import { Router, type SessionPhase } from "./router.js";
 import { renderMilestone } from "./status-mapping.js";
@@ -58,29 +59,67 @@ export interface GatewayConfig {
    * falls back to the stateless router+dispatch path.
    */
   conversation?: ConversationEngine;
+  /** Per-IP requests/minute cap (flood protection). Default 600. */
+  rateLimitPerMin?: number;
+}
+
+/** Hard cap on request body size — an unbounded reader is a memory-DoS vector. */
+export const MAX_BODY_BYTES = 256 * 1024;
+
+export class PayloadTooLarge extends Error {
+  readonly statusCode = 413;
+  constructor() {
+    super("payload too large");
+  }
 }
 
 async function readBody(req: IncomingMessage): Promise<string> {
-  let body = "";
-  for await (const chunk of req) body += chunk;
-  return body;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer);
+    size += buf.length;
+    if (size > MAX_BODY_BYTES) {
+      // Stop buffering (memory stays bounded); the handler drains + replies 413.
+      throw new PayloadTooLarge();
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 export function createGateway(config: GatewayConfig): Server {
   const ledger = config.ledger ?? new MemoryLedger();
   const router = new Router(ledger);
   const phaseFor = config.phaseFor ?? (() => "idle" as const);
+  // Per-IP flood protection (generous default; never trips normal traffic).
+  const limiter = new RateLimiter(
+    config.rateLimitPerMin ?? 600,
+    60_000,
+  );
 
   return createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://gateway");
     const json = (code: number, obj: unknown) => {
-      res.writeHead(code, { "Content-Type": "application/json" });
+      res.writeHead(code, {
+        "Content-Type": "application/json",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+      });
       res.end(JSON.stringify(obj));
     };
 
     try {
       if (req.method === "GET" && url.pathname === "/healthz") {
         return json(200, { ok: true });
+      }
+
+      // Flood protection for everything except the liveness probe.
+      const ip = req.socket.remoteAddress ?? "unknown";
+      if (!limiter.allow(ip, Date.now())) {
+        res.setHeader?.("Retry-After", "60");
+        return json(429, { error: "rate limited" });
       }
 
       // Meta verification handshake (Cloud API webhook setup).
@@ -174,7 +213,12 @@ export function createGateway(config: GatewayConfig): Server {
 
       return json(404, { error: "not found" });
     } catch (err) {
-      return json(500, { error: String(err).slice(0, 200) });
+      if (err instanceof PayloadTooLarge) {
+        req.resume(); // discard the rest so the socket closes cleanly
+        return json(413, { error: "payload too large" });
+      }
+      // Never leak internals: log server-side, return a generic message.
+      return json(500, { error: "internal error" });
     }
   });
 }

@@ -65,6 +65,9 @@ importers:
       '@nzela/persistence':
         specifier: workspace:*
         version: link:../../shared/persistence
+      '@nzela/security':
+        specifier: workspace:*
+        version: link:../../shared/security
       '@nzela/stackfood-client':
         specifier: workspace:*
         version: link:../../shared/stackfood-client
@@ -86,6 +89,9 @@ importers:
       '@nzela/persistence':
         specifier: workspace:*
         version: link:../../shared/persistence
+      '@nzela/security':
+        specifier: workspace:*
+        version: link:../../shared/security
       '@nzela/stackfood-client':
         specifier: workspace:*
         version: link:../../shared/stackfood-client
