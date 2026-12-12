@@ -1,10 +1,10 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { MemoryLedger, type LedgerSink } from "@nzela/ledger";
-import { RateLimiter } from "@nzela/security";
+import { RateLimiter, detectThreat } from "@nzela/security";
 import type { StackFoodOrderStatus } from "@nzela/stackfood-client";
 import { Router, type SessionPhase } from "./router.js";
 import { renderMilestone } from "./status-mapping.js";
-import { verifyWebhookSignature, verifyMetaSignature } from "./webhook.js";
+import { verifyWebhookSignature, verifyMetaSignature, constantTimeEqual } from "./webhook.js";
 import { dispatch, type DispatchDeps } from "./dispatch.js";
 import type { ConversationEngine } from "./conversation.js";
 
@@ -122,12 +122,27 @@ export function createGateway(config: GatewayConfig): Server {
         return json(429, { error: "rate limited" });
       }
 
+      // Early WAF: reject obvious attack signatures (SQLi/XSS/traversal/cmd-
+      // injection) in the request line + User-Agent before any routing. Scans
+      // only path/query/UA — never the HMAC-verified webhook body — so it can
+      // never false-positive on legitimate (French) message content.
+      const waf = detectThreat({
+        payload: `${req.method} ${url.pathname}${url.search} ${req.headers["user-agent"] ?? ""}`,
+        ip,
+      });
+      if (waf.threat !== "clean" && waf.confident) {
+        return json(400, { error: "bad request" });
+      }
+
       // Meta verification handshake (Cloud API webhook setup).
       if (req.method === "GET" && url.pathname === "/wa/webhook") {
         const mode = url.searchParams.get("hub.mode");
         const token = url.searchParams.get("hub.verify_token");
         const challenge = url.searchParams.get("hub.challenge") ?? "";
-        if (mode === "subscribe" && token === config.waVerifyToken) {
+        if (
+          mode === "subscribe" &&
+          constantTimeEqual(token ?? "", config.waVerifyToken)
+        ) {
           res.writeHead(200, { "Content-Type": "text/plain" });
           return res.end(challenge);
         }

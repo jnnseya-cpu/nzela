@@ -96,6 +96,44 @@ describe("createViewsServer", () => {
     expect(r.status).toBe(204);
     expect(r.headers.get("access-control-allow-methods")).toContain("POST");
   });
+
+  it("rejects an oversized request body with 413 (memory-DoS guard)", async () => {
+    const huge = JSON.stringify({ slug: "x".repeat(32 * 1024) }); // > 16 KiB cap
+    const r = await fetch(`${base}/views/hit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: huge,
+    });
+    expect(r.status).toBe(413);
+  });
+
+  it("does not leak internal error details on a 400/500 path", async () => {
+    // Malformed JSON hits the catch; the body must be a generic message.
+    const r = await fetch(`${base}/views/hit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{not json",
+    });
+    const body = (await r.json()) as { error: string };
+    expect(body.error).toBe("internal error");
+    expect(body.error).not.toMatch(/SyntaxError|JSON|token/i);
+  });
+});
+
+describe("views rate limiting", () => {
+  it("returns 429 once the per-IP limit is exceeded", async () => {
+    const server = createViewsServer({ store: new MemoryViewStore(), rateLimitPerMin: 2 });
+    const base = await listen(server);
+    try {
+      const hit = () =>
+        fetch(`${base}/views?slug=a`).then((r) => r.status);
+      expect(await hit()).toBe(200);
+      expect(await hit()).toBe(200);
+      expect(await hit()).toBe(429); // 3rd request in the window is limited
+    } finally {
+      server.close();
+    }
+  });
 });
 
 import { FileViewStore } from "./store.js";

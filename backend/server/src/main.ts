@@ -1,4 +1,4 @@
-import { configFromEnv, missingLaunchConfig } from "./config.js";
+import { configFromEnv, missingLaunchConfig, assertLaunchReady } from "./config.js";
 import { buildServices } from "./bootstrap.js";
 
 /**
@@ -11,6 +11,9 @@ import { buildServices } from "./bootstrap.js";
  */
 export function main(): void {
   const config = configFromEnv();
+  // Fail CLOSED before building/binding anything: in production, a missing
+  // auth secret would make webhook/token checks accept forged requests.
+  assertLaunchReady(config);
   const { gateway, lipa } = buildServices(config);
   const missing = missingLaunchConfig(config);
   if (missing.length) {

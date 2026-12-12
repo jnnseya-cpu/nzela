@@ -116,3 +116,50 @@ export function missingLaunchConfig(c: AppConfig): string[] {
   if (!anyMerchant) missing.push("MERCHANT_MPESA (or ORANGE/AIRTEL/AFRICELL)");
   return missing;
 }
+
+/** True when the process is running as a real production deployment. */
+export function isProduction(env: Record<string, string | undefined> = process.env): boolean {
+  return env.NODE_ENV === "production";
+}
+
+/**
+ * The security secrets that CANNOT be empty in production, because an empty
+ * value makes the corresponding auth check fail OPEN (forgeable webhook/token).
+ * `missingLaunchConfig` is advisory (it lists everything needed to serve a
+ * customer); this is the hard security floor.
+ */
+const REQUIRED_SECRETS: readonly { key: keyof AppConfig; env: string }[] = [
+  { key: "waAppSecret", env: "WA_APP_SECRET" },
+  { key: "stackfoodWebhookSecret", env: "STACKFOOD_WEBHOOK_SECRET" },
+  { key: "lipaIngestToken", env: "LIPA_INGEST_TOKEN" },
+  { key: "waVerifyToken", env: "WA_VERIFY_TOKEN" },
+];
+
+/**
+ * Fail CLOSED in production: if any auth secret is empty/unset, THROW rather
+ * than bind a service that would accept forged inbound webhooks or SMS. In
+ * dev/test (NODE_ENV !== "production") this is a no-op so the services stay
+ * easy to run locally. Call this before `.listen()`.
+ */
+export function assertLaunchReady(
+  c: AppConfig,
+  env: Record<string, string | undefined> = process.env,
+): void {
+  if (!isProduction(env)) return;
+  const empty = REQUIRED_SECRETS.filter(({ key }) => !c[key]).map(({ env: e }) => e);
+  if (empty.length) {
+    throw new Error(
+      "Refusing to start in production with missing security secrets " +
+        "(these auth checks would fail OPEN and accept forged requests):\n  - " +
+        empty.join("\n  - ") +
+        "\nSet them in the environment and restart.",
+    );
+  }
+  if (!c.dataEncryptionKey) {
+    throw new Error(
+      "Refusing to start in production without DATA_ENCRYPTION_KEY — customer " +
+        "tokens, passwords and balances would be written to disk in plaintext. " +
+        "Generate one with `openssl rand -base64 32` and set DATA_ENCRYPTION_KEY.",
+    );
+  }
+}

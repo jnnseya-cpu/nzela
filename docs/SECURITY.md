@@ -30,10 +30,25 @@ merge only on green. New classes of bug are blocked at the gate, not after.
 ## Defense-in-depth controls (in code, test-covered)
 - **Authentication of inbound traffic:** WhatsApp `X-Hub-Signature-256` and
   StackFood `X-NZELA-Signature` verified with **constant-time** HMAC on the raw
-  body; Lipa ingest guarded by a constant-time shared-token compare. Forged
-  requests are rejected before any processing.
-- **DoS resistance:** bounded request bodies (256 KiB gateway / 64 KiB lipa →
-  `413`, memory stays bounded) and **per-IP rate limiting** (`429` + `Retry-After`).
+  body; Lipa ingest and the Meta verify-token guarded by a constant-time
+  compare. Forged requests are rejected before any processing.
+- **Fail-closed authentication:** every signature/token check **rejects an
+  empty secret** (an empty-key HMAC is forgeable), and the production entry
+  point (`assertLaunchReady`) **refuses to start** when any auth secret — or
+  the at-rest encryption key — is missing. A half-configured deploy cannot
+  come up fail-open.
+- **Unguessable customer credentials:** each customer's StackFood password is
+  generated from a CSPRNG and **persisted encrypted at rest** — never derived
+  from the (public) phone number, so knowing a number reveals nothing.
+- **DoS resistance:** bounded request bodies (256 KiB gateway / 64 KiB lipa /
+  16 KiB views → `413`, memory stays bounded) and **per-IP rate limiting**
+  (`429` + `Retry-After`) with automatic eviction of stale keys. SMS parsing
+  uses bounded regexes (no catastrophic backtracking).
+- **Application WAF:** a deterministic signature filter (`detectThreat`) runs
+  on the request line + User-Agent of every gateway/lipa/views request and
+  rejects obvious SQLi / XSS / traversal / command-injection probes early —
+  it never scans the signed webhook body, so legitimate message content can't
+  trip it.
 - **Money-path integrity:** server-authoritative pricing (a client can never set
   a price), idempotent order placement (no double-charge), payment **replay
   burn** (no double-credit), asymmetric no-underpayment tolerance.
@@ -45,17 +60,31 @@ merge only on green. New classes of bug are blocked at the gate, not after.
 - **Secrets & data at rest:** secrets live only in the environment (never
   committed — enforced by the scanner); optional **AES-256-GCM at-rest
   encryption** (authenticated: tamper is detected, wrong key fails loudly).
-- **No information leakage:** `500`s return a generic message (no stack/internal
-  detail); hardened response headers (`nosniff`, `no-store`, `no-referrer`);
-  the static site sets `X-Content-Type-Options`, `X-Frame-Options`,
-  `Referrer-Policy`.
+- **No information leakage:** every `500` (all services, including views)
+  returns a generic message (no stack/internal detail); hardened response
+  headers (`nosniff`, `no-store`, `no-referrer`); the static site sets
+  `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, a
+  **Content-Security-Policy** (confines script/connect/frame origins; blocks
+  plugin, base-tag and framing abuse), and `Cross-Origin-Opener-Policy`.
+- **Output encoding (XSS):** all generated HTML is escaped at every
+  interpolation point; **JSON-LD is serialized with a `</script>`-safe
+  encoder**; blog link hrefs are scheme-validated (`https:` only); author
+  markdown is rendered with raw-HTML passthrough disabled.
+- **File permissions:** durable stores (tokens, passwords, balances, PII) are
+  written `0600` in a `0700` data directory, so other local users can't read
+  them even when at-rest encryption is off.
 - **Transport:** TLS everywhere; TLS-disabling is blocked by the scanner.
 
 ## What still raises the bar further (honest, not yet done)
 - A third-party **penetration test** (self-certification is not security).
 - A **managed secrets store / KMS** (the encryption key currently lives in env).
-- An **edge WAF / DDoS** layer in front of the services (app-level limits are
-  not a network DDoS defense).
+- An **edge WAF / DDoS** layer in front of the services — the app-level WAF and
+  rate limits are real but are not a network-layer DDoS defense, and behind a
+  reverse proxy the per-IP limiter needs a trusted `X-Forwarded-For` config to
+  see true client IPs.
+- Tightening the CSP to drop `'unsafe-inline'` (the pages still use inline
+  `<script>`/`<style>`; the authoritative XSS defense today is output encoding,
+  with CSP as the second layer).
 - Centralized **security logging/alerting** and anomaly detection.
 - For multi-instance: move rate-limit/replay/session state to Redis so limits
   hold across instances.

@@ -16,6 +16,16 @@ import type {
 
 const RETRY_DELAYS_MS = [1_000, 3_000, 9_000];
 
+/**
+ * Coerce a value that is typed as a number into a safe numeric query segment.
+ * TypeScript types are erased at runtime, so a caller passing a non-finite or
+ * string value must never be able to inject extra query/path characters into
+ * an outbound URL. Non-finite → 0.
+ */
+function num(v: number): string {
+  return Number.isFinite(v) ? String(Number(v)) : "0";
+}
+
 export class StackFoodHttpError extends Error {
   constructor(
     readonly status: number,
@@ -91,12 +101,14 @@ export class StackFoodClient {
   // ---- Flow 1: catalog (read-only, cache in front of these) ----
 
   getZoneId(lat: number, lng: number): Promise<{ zone_id: string }> {
-    return this.request(`/config/get-zone-id?lat=${lat}&lng=${lng}`);
+    return this.request(
+      `/config/get-zone-id?lat=${num(lat)}&lng=${num(lng)}`,
+    );
   }
 
   getRestaurants(offset = 1, limit = 50): Promise<{ restaurants: Restaurant[] }> {
     return this.request(
-      `/restaurants/get-restaurants/all?offset=${offset}&limit=${limit}`,
+      `/restaurants/get-restaurants/all?offset=${num(offset)}&limit=${num(limit)}`,
     );
   }
 
@@ -106,7 +118,7 @@ export class StackFoodClient {
     limit = 100,
   ): Promise<{ products: Product[] }> {
     return this.request(
-      `/products/latest?restaurant_id=${restaurantId}&offset=${offset}&limit=${limit}`,
+      `/products/latest?restaurant_id=${num(restaurantId)}&offset=${num(offset)}&limit=${num(limit)}`,
     );
   }
 

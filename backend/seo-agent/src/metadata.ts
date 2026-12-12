@@ -14,6 +14,24 @@ const esc = (s: string) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
+/**
+ * Serialize an object into a `<script type="application/ld+json">` body
+ * SAFELY. `JSON.stringify` escapes quotes and backslashes but NOT `<`, `>`,
+ * `&`, or the JS line-separator code points — so a field containing the
+ * literal `</script>` (natural in a prose FAQ answer, or attacker-supplied)
+ * would otherwise terminate the script element and inject live HTML into the
+ * page. Escaping these to their `\uXXXX` forms keeps the JSON valid and inert.
+ */
+function jsonLd(schema: unknown): string {
+  const json = JSON.stringify(schema)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+  return `<script type="application/ld+json">${json}</script>`;
+}
+
 export interface MetaValidation {
   ok: boolean;
   issues: string[];
@@ -123,7 +141,7 @@ export function renderArticleSchema(post: BlogPost, site: SiteConfig): string {
       height: 630,
     };
   }
-  return `<script type="application/ld+json">${JSON.stringify(schema)}</script>`;
+  return jsonLd(schema);
 }
 
 /**
@@ -143,7 +161,7 @@ export function renderFaqSchema(faq: readonly FaqItem[] | undefined): string {
       acceptedAnswer: { "@type": "Answer", text: f.a },
     })),
   };
-  return `<script type="application/ld+json">${JSON.stringify(schema)}</script>`;
+  return jsonLd(schema);
 }
 
 /** BreadcrumbList schema — Accueil › Blog › <post>. Crawl clarity + SERP UI. */
@@ -157,7 +175,7 @@ export function renderBreadcrumbSchema(post: BlogPost, site: SiteConfig): string
       { "@type": "ListItem", position: 3, name: post.title, item: canonicalUrl(post, site) },
     ],
   };
-  return `<script type="application/ld+json">${JSON.stringify(schema)}</script>`;
+  return jsonLd(schema);
 }
 
 /**
@@ -175,7 +193,7 @@ export function renderSpeakableSchema(post: BlogPost, site: SiteConfig): string 
     "@id": canonicalUrl(post, site),
     speakable: { "@type": "SpeakableSpecification", cssSelector: parts },
   };
-  return `<script type="application/ld+json">${JSON.stringify(schema)}</script>`;
+  return jsonLd(schema);
 }
 
 /** Organization + WebSite schema for the site (emit on the blog index). */
@@ -197,8 +215,7 @@ export function renderSiteSchema(site: SiteConfig): string {
     inLanguage: "fr",
   };
   return (
-    `<script type="application/ld+json">${JSON.stringify(org)}</script>\n` +
-    `<script type="application/ld+json">${JSON.stringify(web)}</script>`
+    jsonLd(org) + "\n" + jsonLd(web)
   );
 }
 

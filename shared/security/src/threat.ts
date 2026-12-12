@@ -71,6 +71,7 @@ export function detectThreat(signal: ThreatSignal): ThreatVerdict {
  *  memory here; Redis-backed in production with the same contract. */
 export class RateLimiter {
   private readonly hits = new Map<string, { count: number; windowStart: number }>();
+  private lastSweep = 0;
   constructor(
     private readonly limit: number,
     private readonly windowMs: number,
@@ -79,6 +80,7 @@ export class RateLimiter {
   /** Returns true if allowed, false if the key is over its limit. `now`
    *  is injected so the limiter stays pure/testable. */
   allow(key: string, now: number): boolean {
+    this.sweep(now);
     const entry = this.hits.get(key);
     if (!entry || now - entry.windowStart >= this.windowMs) {
       this.hits.set(key, { count: 1, windowStart: now });
@@ -88,7 +90,25 @@ export class RateLimiter {
     return entry.count <= this.limit;
   }
 
+  /**
+   * Drop expired windows so the key map can't grow without bound — otherwise
+   * a long-lived process accumulates one entry per distinct IP forever, which
+   * is itself a slow memory-exhaustion vector. Swept at most once per window.
+   */
+  private sweep(now: number): void {
+    if (now - this.lastSweep < this.windowMs) return;
+    this.lastSweep = now;
+    for (const [key, entry] of this.hits) {
+      if (now - entry.windowStart >= this.windowMs) this.hits.delete(key);
+    }
+  }
+
   count(key: string): number {
     return this.hits.get(key)?.count ?? 0;
+  }
+
+  /** Number of tracked keys — exposed so eviction can be asserted in tests. */
+  get size(): number {
+    return this.hits.size;
   }
 }

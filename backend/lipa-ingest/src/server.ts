@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { MemoryLedger, type LedgerSink } from "@nzela/ledger";
-import { RateLimiter } from "@nzela/security";
+import { RateLimiter, detectThreat } from "@nzela/security";
 import { AnalyticsSpine, NoopSink, eventIdFor } from "@nzela/analytics";
 import { parseSms } from "./parsers.js";
 import { verifyPayment, MemoryReplayIndex, type ReplayIndex } from "./replay.js";
@@ -68,6 +68,9 @@ async function readBody(req: IncomingMessage): Promise<string> {
 }
 
 function tokenOk(provided: string | string[] | undefined, expected: string) {
+  // Fail CLOSED on an unconfigured token: otherwise an empty expected token
+  // would authenticate an empty header, letting anyone forge paid-order SMS.
+  if (!expected) return false;
   if (typeof provided !== "string") return false;
   const a = Buffer.from(provided);
   const b = Buffer.from(expected);
@@ -104,6 +107,15 @@ export function createLipaIngest(config: LipaIngestConfig): Server {
       if (!limiter.allow(ip, Date.now())) {
         res.setHeader?.("Retry-After", "60");
         return json(429, { error: "rate limited" });
+      }
+      // Early WAF on the request line + User-Agent (never the token-verified
+      // SMS body), so legitimate payment-SMS text can't trip it.
+      const waf = detectThreat({
+        payload: `${req.method} ${req.url ?? ""} ${req.headers["user-agent"] ?? ""}`,
+        ip,
+      });
+      if (waf.threat !== "clean" && waf.confident) {
+        return json(400, { error: "bad request" });
       }
       if (req.method === "POST" && req.url === "/lipa/sms") {
         if (!tokenOk(req.headers["x-lipa-token"], config.ingestToken)) {

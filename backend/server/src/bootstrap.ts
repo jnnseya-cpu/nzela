@@ -6,7 +6,7 @@ import {
   StackFoodClient,
   CustomerAuthProvisioner,
   FileTokenCache,
-  InMemoryPasswordVault,
+  FilePasswordVault,
   OrderAdapter,
 } from "@nzela/stackfood-client";
 import { FileKV } from "@nzela/persistence";
@@ -84,7 +84,10 @@ export function buildServices(config: AppConfig, deps: BuildDeps = {}): BuiltSer
   const auth = new CustomerAuthProvisioner(
     client,
     new FileTokenCache(d("tokens.json"), encKey),
-    new InMemoryPasswordVault(),
+    // Durable, encrypted, CSPRNG-generated passwords — never derived from the
+    // customer's (public) phone number. Persisted so the account stays usable
+    // across restarts.
+    new FilePasswordVault(d("customer-passwords.json"), encKey),
   );
   const adapter = new OrderAdapter(client);
 

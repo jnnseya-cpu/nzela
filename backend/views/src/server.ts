@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
+import { RateLimiter, detectThreat } from "@nzela/security";
 import { MemoryViewStore, validSlug, type ViewStore } from "./store.js";
 
 export interface ViewsConfig {
@@ -12,12 +13,31 @@ export interface ViewsConfig {
    * count). Stops trivial refresh inflation; production uses Redis TTL.
    */
   dedupWindowMs?: number;
+  /** Per-IP requests/minute cap (flood protection). Default 600. */
+  rateLimitPerMin?: number;
+}
+
+/** Hard cap on request body size — an unbounded reader is a memory-DoS vector.
+ *  A view-hit body is a tiny {slug}; 16 KiB is already very generous. */
+export const MAX_BODY_BYTES = 16 * 1024;
+
+export class PayloadTooLarge extends Error {
+  readonly statusCode = 413;
+  constructor() {
+    super("payload too large");
+  }
 }
 
 async function readBody(req: IncomingMessage): Promise<string> {
-  let body = "";
-  for await (const chunk of req) body += chunk;
-  return body;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer);
+    size += buf.length;
+    if (size > MAX_BODY_BYTES) throw new PayloadTooLarge();
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 function clientIp(req: IncomingMessage): string {
@@ -39,6 +59,7 @@ export function createViewsServer(config: ViewsConfig = {}): Server {
   const allowOrigin = config.allowOrigin ?? "*";
   const dedupWindowMs = config.dedupWindowMs ?? 6 * 60 * 60 * 1000;
   const lastHit = new Map<string, number>();
+  const limiter = new RateLimiter(config.rateLimitPerMin ?? 600, 60_000);
 
   return createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://views");
@@ -48,7 +69,11 @@ export function createViewsServer(config: ViewsConfig = {}): Server {
       "Access-Control-Allow-Headers": "Content-Type",
     };
     const json = (code: number, obj: unknown) => {
-      res.writeHead(code, { "Content-Type": "application/json", ...cors });
+      res.writeHead(code, {
+        "Content-Type": "application/json",
+        "X-Content-Type-Options": "nosniff",
+        ...cors,
+      });
       res.end(JSON.stringify(obj));
     };
 
@@ -60,6 +85,28 @@ export function createViewsServer(config: ViewsConfig = {}): Server {
       if (req.method === "GET" && url.pathname === "/healthz") {
         return json(200, { ok: true });
       }
+
+      // Per-IP flood protection (everything except the liveness probe). Keyed
+      // on the socket address — not a spoofable header — so it can't be evaded
+      // by forging X-Forwarded-For.
+      const ip = req.socket.remoteAddress ?? "unknown";
+      if (!limiter.allow(ip, Date.now())) {
+        res.setHeader?.("Retry-After", "60");
+        return json(429, { error: "rate limited" });
+      }
+
+      // Early WAF on the request line + User-Agent (slug values are separately
+      // validated by validSlug before any store access).
+      const waf = detectThreat({
+        payload: `${req.method} ${url.pathname}${url.search} ${req.headers["user-agent"] ?? ""}`,
+        ip,
+      });
+      if (waf.threat !== "clean" && waf.confident) {
+        return json(400, { error: "bad request" });
+      }
+
+      // Bound the dedup map so it can't grow without limit over long uptime.
+      if (lastHit.size > 50_000) lastHit.clear();
 
       if (req.method === "POST" && url.pathname === "/views/hit") {
         const parsed = JSON.parse((await readBody(req)) || "{}");
@@ -90,7 +137,12 @@ export function createViewsServer(config: ViewsConfig = {}): Server {
 
       return json(404, { error: "not found" });
     } catch (err) {
-      return json(500, { error: String(err).slice(0, 200) });
+      if (err instanceof PayloadTooLarge) {
+        req.resume();
+        return json(413, { error: "payload too large" });
+      }
+      // Never echo internal error details to the client.
+      return json(500, { error: "internal error" });
     }
   });
 }

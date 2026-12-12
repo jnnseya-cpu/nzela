@@ -1,7 +1,21 @@
 import { mkdirSync, writeFileSync, copyFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { marked } from "marked";
+import { Marked } from "marked";
+
+/**
+ * Markdown renderer that NEUTRALIZES raw HTML embedded in a post body: raw
+ * HTML tokens are escaped instead of passed through, so author/LLM-generated
+ * markdown can never inject `<script>`, `<iframe>` or inline event handlers
+ * into the published article. (marked does not sanitize by default.)
+ */
+const marked = new Marked({
+  renderer: {
+    html({ text }: { text: string }): string {
+      return text.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    },
+  },
+});
 import { buildLinkGraph, injectInternalLinks, findOrphans } from "../../backend/seo-agent/src/linking.ts";
 import {
   renderHeadTags, renderAllSchema, renderSiteSchema, renderSitemap,
@@ -165,7 +179,16 @@ const readingMin = (md: string) =>
   Math.max(2, Math.round(md.replace(/[#>*_\`\[\]()-]/g, " ").split(/\s+/).filter(Boolean).length / 200));
 
 const esc = (s: string) =>
-  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+/** Only safe link schemes may reach an href (blocks javascript:/data: XSS). */
+const safeUrl = (u: string): string =>
+  /^https?:\/\//i.test(u) ? u : "#";
 
 /** Answer-first "L'essentiel" block — the part AI engines quote. */
 const renderTakeaways = (post: BlogPost): string => {
@@ -198,7 +221,7 @@ const renderSources = (post: BlogPost): string => {
   return (
     `<div class="sources"><h3>Sources</h3>` +
     cites.map((c) =>
-      `<a href="${c.url}" rel="${c.rel || "nofollow"} noopener" target="_blank">${esc(c.anchor)}</a>`,
+      `<a href="${esc(safeUrl(c.url))}" rel="${esc(c.rel || "nofollow")} noopener" target="_blank">${esc(c.anchor)}</a>`,
     ).join(" · ") +
     `</div>`
   );
@@ -230,7 +253,7 @@ for (const { post, body } of rendered) {
     renderAllSchema(post, SITE),
   ].join("\n");
   const related = graph.filter((l) => l.fromSlug === post.slug).slice(0, 6)
-    .map((l) => `<a href="/blog/${l.toSlug}.html"><b>${bySlug.get(l.toSlug)!.title}</b><span>→</span></a>`).join("");
+    .map((l) => `<a href="/blog/${esc(l.toSlug)}.html"><b>${esc(bySlug.get(l.toSlug)!.title)}</b><span>→</span></a>`).join("");
   const meta = `${fmtDate(post.publishedAt)} · Mis à jour le ${fmtDate(post.updatedAt ?? post.publishedAt)} · ${readingMin(post.bodyMarkdown)} min · Tunakula`;
   // Localize the engine's absolute internal links to local .html so the
   // article body navigates in a static preview. Scoped to the ARTICLE BODY
@@ -254,7 +277,7 @@ for (const { post, body } of rendered) {
 
 // --- 6. Blog index ---
 const cards = CORPUS.map((p) =>
-  `<a class="card" href="/blog/${p.slug}.html"><h3>${p.title}</h3><p>${p.description}</p><span class="more">Lire l'article →</span></a>`).join("");
+  `<a class="card" href="/blog/${esc(p.slug)}.html"><h3>${esc(p.title)}</h3><p>${esc(p.description)}</p><span class="more">Lire l'article →</span></a>`).join("");
 writeFileSync(`${OUT}/index.html`, shell(
   `<title>Blog Tunakula — Manger à Kinshasa, sur WhatsApp</title><meta name="description" content="Le blog Tunakula : comment commander, payer et se faire livrer à Kinshasa sur WhatsApp — mobile money, règle 5 km, wewa, diaspora et plus.">\n` +
   `<link rel="canonical" href="${SITE.baseUrl}/blog">\n` +

@@ -23,7 +23,12 @@ const files = tracked();
 const read = (f) => { try { return readFileSync(ROOT + f, "utf8"); } catch { return ""; } };
 const isSrc = (f) =>
   /^(backend|shared|trend-intel)\/.+\.ts$/.test(f) && !f.endsWith(".test.ts");
-const isAnySrc = (f) => /\.(ts|js|mjs|cjs)$/.test(f) && !f.includes("node_modules");
+// This scanner necessarily contains the very patterns it hunts for (TLS,
+// secrets, etc.), so it must exclude itself from every content scan or it
+// flags its own rule/detail strings.
+const SELF = "scripts/security-audit.mjs";
+const isAnySrc = (f) =>
+  /\.(ts|js|mjs|cjs)$/.test(f) && !f.includes("node_modules") && f !== SELF;
 
 // 1. No committed env files (only the example).
 for (const f of files) {
@@ -78,9 +83,38 @@ const must = [
   ["backend/lipa-ingest/src/server.ts", /RateLimiter/, "lipa rate limiter removed"],
   ["backend/lipa-ingest/src/server.ts", /timingSafeEqual/, "lipa token compare not constant-time"],
   ["shared/persistence/src/crypto.ts", /aes-256-gcm/, "at-rest AES-GCM removed"],
+  // Fail-closed auth: empty secrets must never validate (forgeable otherwise).
+  ["backend/gateway/src/webhook.ts", /if\s*\(\s*!secret\s*\)\s*return false/, "empty-secret fail-closed guard removed (HMAC verify)"],
+  ["backend/gateway/src/webhook.ts", /if\s*\(\s*!appSecret\s*\)\s*return false/, "empty-secret fail-closed guard removed (Meta verify)"],
+  ["backend/lipa-ingest/src/server.ts", /if\s*\(\s*!expected\s*\)\s*return false/, "empty-token fail-closed guard removed (lipa)"],
+  ["backend/server/src/config.ts", /assertLaunchReady/, "production launch-readiness guard removed"],
+  // Unguessable customer credentials: random + persisted, never phone-derived.
+  ["shared/stackfood-client/src/auth.ts", /randomBytes/, "CSPRNG password generation removed"],
+  ["shared/stackfood-client/src/auth.ts", /FilePasswordVault/, "durable password vault removed"],
+  ["backend/server/src/bootstrap.ts", /FilePasswordVault/, "production wired off the durable password vault"],
+  // Safe JSON-LD serialization (no </script> breakout).
+  ["backend/seo-agent/src/metadata.ts", /\\\\u003c/, "JSON-LD HTML-escape removed (XSS breakout risk)"],
+  // Views endpoint hardening.
+  ["backend/views/src/server.ts", /MAX_BODY_BYTES/, "views body-size cap removed"],
+  ["backend/views/src/server.ts", /RateLimiter/, "views rate limiter removed"],
 ];
 for (const [f, re, msg] of must) {
   if (!re.test(read(f))) fail("control-missing", f, msg);
+}
+
+// 7. The guessable, phone-derived password MUST NOT come back.
+{
+  const c = read("shared/stackfood-client/src/auth.ts");
+  if (/function synthesizePassword/.test(c)) {
+    fail("weak-credential", "shared/stackfood-client/src/auth.ts", "phone-derived password generator reintroduced");
+  }
+}
+// Production must not wire the in-memory (non-durable) password vault.
+{
+  const c = read("backend/server/src/bootstrap.ts");
+  if (/new InMemoryPasswordVault/.test(c)) {
+    fail("weak-credential", "backend/server/src/bootstrap.ts", "non-durable InMemoryPasswordVault wired in production");
+  }
 }
 
 // --- report ---

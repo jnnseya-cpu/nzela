@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { FileKV } from "@nzela/persistence";
 import type { StackFoodClient } from "./client.js";
 import { StackFoodHttpError } from "./client.js";
@@ -61,29 +62,56 @@ export interface PasswordVault {
 }
 
 /**
- * In-memory PasswordVault for dev/test parity — the only auth port that
- * previously shipped no implementation. Synthesizes a stable password per
- * wa_id on first use and remembers it for the process lifetime. Production
- * wires a real secrets manager (KMS / Secrets Manager) behind this same
- * interface; customer passwords are never persisted in plaintext at scale.
+ * In-memory PasswordVault for dev/test. Generates a CRYPTOGRAPHICALLY RANDOM
+ * strong password per wa_id on first use and remembers it for the process
+ * lifetime. It is NOT derived from the wa_id — a password that can be computed
+ * from the customer's (public) phone number is an account-takeover primitive.
+ * Not durable across restarts, so it is for dev/test only; production uses
+ * `FilePasswordVault` (durable + encrypted at rest).
  */
 export class InMemoryPasswordVault implements PasswordVault {
   private readonly store = new Map<string, string>();
   async passwordFor(waId: string): Promise<string> {
     const existing = this.store.get(waId);
     if (existing) return existing;
-    const pw = synthesizePassword(waId);
+    const pw = generatePassword();
     this.store.set(waId, pw);
     return pw;
   }
 }
 
-/** Deterministic, strong-shaped synthetic password from a wa_id (dev/test). */
-function synthesizePassword(waId: string): string {
-  const digits = waId.replace(/\D/g, "");
-  let h = 0;
-  for (const ch of waId) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return `Tk!${digits.slice(-6).padStart(6, "0")}${h.toString(36)}`;
+/**
+ * Durable, encrypted-at-rest PasswordVault — the production implementation.
+ * Each customer's StackFood password is generated once from a CSPRNG and
+ * persisted (AES-256-GCM via FileKV when an encryption key is supplied), so
+ * it SURVIVES A RESTART while never being derivable from the phone number.
+ * Because the password is random and stored (not re-derivable), persistence
+ * is mandatory: losing it would lock the customer's auto-provisioned account.
+ */
+export class FilePasswordVault implements PasswordVault {
+  private readonly kv: FileKV;
+  /** `encryptionKey` (32-byte base64/hex) encrypts passwords at rest. */
+  constructor(path: string, encryptionKey?: string | Buffer) {
+    this.kv = new FileKV(path, { encryptionKey });
+  }
+  async passwordFor(waId: string): Promise<string> {
+    const key = `pw:${waId}`;
+    const existing = this.kv.get<string>(key);
+    if (existing) return existing;
+    const pw = generatePassword();
+    this.kv.set(key, pw);
+    return pw;
+  }
+}
+
+/**
+ * A strong, unguessable password: 24 bytes of CSPRNG entropy (base64url) plus
+ * a fixed symbol/letter/digit so it always satisfies StackFood's complexity
+ * rules. The entropy — not the shape — is what makes it secure.
+ */
+function generatePassword(): string {
+  const entropy = randomBytes(24).toString("base64url");
+  return `Tk!9${entropy}`;
 }
 
 /** Synthetic e-mail per §2: `<phone>@wa.tunakula.com` (no leading +). */

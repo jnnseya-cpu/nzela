@@ -149,6 +149,9 @@ importers:
       '@nzela/persistence':
         specifier: workspace:*
         version: link:../../shared/persistence
+      '@nzela/security':
+        specifier: workspace:*
+        version: link:../../shared/security
 
   shared/landmark-graph: {}
 

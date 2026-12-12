@@ -14,12 +14,21 @@ self.addEventListener("activate", (e) => {
 });
 self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET") return;
+  // Never cache HTML/navigation responses: on authenticated surfaces (e.g.
+  // /pro) those can be per-user, and a shared cache would serve one visitor's
+  // page to the next on the same device. Documents are network-only.
+  if (e.request.mode === "navigate" || e.request.destination === "document") return;
   e.respondWith(
     caches.open(CACHE).then(async (cache) => {
       const cached = await cache.match(e.request);
       const network = fetch(e.request)
         .then((res) => {
-          if (res && res.status === 200 && res.type === "basic") {
+          const cc = res.headers.get("Cache-Control") || "";
+          // Only cache same-origin, non-private static assets.
+          if (
+            res && res.status === 200 && res.type === "basic" &&
+            !/no-store|private/i.test(cc)
+          ) {
             cache.put(e.request, res.clone());
           }
           return res;

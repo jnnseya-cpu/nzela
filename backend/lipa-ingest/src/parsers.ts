@@ -47,7 +47,11 @@ interface OperatorPattern {
   payer: RegExp;
 }
 
-const AMOUNT = String.raw`([\d][\d\s.,]*)\s*(?:FC|CDF)`;
+// Bounded inner quantifier ({0,24}) so the two whitespace-matching groups
+// can't backtrack super-linearly on a crafted SMS (a real amount is far
+// shorter than 24 chars). Removes the polynomial-ReDoS shape while still
+// matching space/comma/dot thousand separators like "25 000 FC".
+const AMOUNT = String.raw`([\d][\d\s.,]{0,24})\s*(?:FC|CDF)`;
 
 const PATTERNS: OperatorPattern[] = [
   {

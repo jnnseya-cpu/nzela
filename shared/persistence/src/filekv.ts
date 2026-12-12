@@ -41,7 +41,7 @@ export class FileKV {
 
   constructor(private readonly path: string, opts: FileKVOptions = {}) {
     this.cipher = cipherFromKey(opts.encryptionKey);
-    mkdirSync(dirname(path), { recursive: true });
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.cache = this.load();
   }
 
@@ -84,7 +84,9 @@ export class FileKV {
     const plain = JSON.stringify(this.cache);
     const data = this.cipher ? this.cipher.encrypt(plain) : plain;
     const tmp = `${this.path}.tmp`;
-    writeFileSync(tmp, data);
+    // mode 0600: these stores hold tokens / PII / balances (and, without a key,
+    // plaintext). Restrict to the owner so other local users can't read them.
+    writeFileSync(tmp, data, { mode: 0o600 });
     renameSync(tmp, this.path);
   }
 
