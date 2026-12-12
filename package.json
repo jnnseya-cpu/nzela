@@ -19,7 +19,7 @@
     "start": "pnpm --filter @nzela/server start"
   },
   "dependencies": {
-    "tsx": "^4.19.0"
+    "tsx": "^4.23.15"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
